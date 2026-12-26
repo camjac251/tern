@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Carly
+
+- Say how Carly's voice should sound (personality, delivery, accent) in `VOICE.md`, in her memory folder (Settings › Carly)
+
 ## 1.0.5
 
 ### Changed

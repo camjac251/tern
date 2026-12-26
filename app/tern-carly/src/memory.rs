@@ -2,6 +2,8 @@
 //! conversation and writes as she learns, as openclaw's agents do.
 //!
 //! - `SOUL.md`: who Carly is (persona, tone, boundaries); hers to evolve.
+//! - `VOICE.md`: how her spoken voice sounds, read each time it turns on; one
+//!   holding only headings, comments and blank lines changes nothing.
 //! - `USER.md`: stable facts and preferences about the user.
 //! - `MEMORY.md`: durable facts and decisions, curated and short.
 //! - `memory/YYYY-MM-DD.md`: the daily notes, running context; today's and
@@ -24,6 +26,8 @@ use jiff::{Zoned, civil::Date};
 
 /// Who Carly is.
 pub const SOUL: &str = "SOUL.md";
+/// How Carly's spoken voice sounds.
+pub const VOICE: &str = "VOICE.md";
 /// What Carly knows about the user.
 pub const USER: &str = "USER.md";
 /// Durable memory.
@@ -37,12 +41,17 @@ pub const DAILY: &str = "memory";
 /// disk for `memory_get`.
 pub const FILE_BUDGET: usize = 12_000;
 
+/// Most characters of `VOICE.md` her voice takes: enough for a persona, short
+/// enough that the built-in rules after it still count.
+pub const VOICE_BUDGET: usize = 4_000;
+
 /// Most hits [`Workspace::search`] returns.
 pub const MAX_HITS: usize = 40;
 
 /// The files [`Workspace::ensure`] seeds, with their templates.
 const SEEDS: &[(&str, &str)] = &[
 	(SOUL, include_str!("../templates/SOUL.md")),
+	(VOICE, include_str!("../templates/VOICE.md")),
 	(USER, include_str!("../templates/USER.md")),
 	(MEMORY, include_str!("../templates/MEMORY.md")),
 	(HEARTBEAT, include_str!("../templates/HEARTBEAT.md")),
@@ -59,6 +68,8 @@ pub enum Target {
 	User,
 	/// `SOUL.md`.
 	Soul,
+	/// `VOICE.md`.
+	Voice,
 	/// `HEARTBEAT.md`.
 	Heartbeat,
 }
@@ -77,6 +88,7 @@ impl Target {
 				"memory" => Self::Memory,
 				"user" => Self::User,
 				"soul" => Self::Soul,
+				"voice" => Self::Voice,
 				"heartbeat" => Self::Heartbeat,
 				_ => return None,
 			},
@@ -212,6 +224,7 @@ impl Workspace {
 			Target::Memory => String::from(MEMORY),
 			Target::User => String::from(USER),
 			Target::Soul => String::from(SOUL),
+			Target::Voice => String::from(VOICE),
 			Target::Heartbeat => String::from(HEARTBEAT),
 		};
 		let path = self.root.join(&name);
@@ -328,7 +341,23 @@ impl Workspace {
 	/// never spends a model call on a beat.
 	pub fn checklist(&self) -> Option<String> {
 		let text = fs::read_to_string(self.root.join(HEARTBEAT)).ok()?;
-		has_tasks(&text).then(|| text.trim().to_owned())
+		has_content(&text).then(|| text.trim().to_owned())
+	}
+
+	/// How the user wants Carly's voice to sound: `VOICE.md` without its HTML
+	/// comments, at most [`VOICE_BUDGET`] characters; `None` when that leaves
+	/// only headings and blank lines.
+	pub fn voice(&self) -> Option<String> {
+		let text = uncommented(&fs::read_to_string(self.root.join(VOICE)).ok()?);
+		if !has_content(&text) {
+			return None;
+		}
+		let text = text.trim();
+		let Some((end, _)) = text.char_indices().nth(VOICE_BUDGET) else {
+			return Some(text.to_owned());
+		};
+		tracing::warn!("{VOICE} is over {VOICE_BUDGET} characters; the voice takes only the first");
+		Some(text[..end].trim_end().to_owned())
 	}
 
 	/// `path` (relative, `/`-separated) inside the workspace.
@@ -344,36 +373,24 @@ impl Workspace {
 	}
 }
 
-/// Whether a heartbeat checklist holds anything to do: a line that is not
-/// blank, a heading or inside an HTML comment.
-fn has_tasks(text: &str) -> bool {
-	let mut comment = false;
-	for line in xutf::lines_str(text, xutf::LineEnds::Lf) {
-		let mut rest = line.text().trim();
-		loop {
-			if comment {
-				match rest.find("-->") {
-					Some(end) => {
-						comment = false;
-						rest = rest[end + 3..].trim();
-					},
-					None => break,
-				}
-			} else if let Some(start) = rest.find("<!--") {
-				if !rest[..start].trim().is_empty() {
-					return true;
-				}
-				comment = true;
-				rest = &rest[start + 4..];
-			} else {
-				if !rest.is_empty() && !rest.starts_with('#') {
-					return true;
-				}
-				break;
-			}
-		}
+/// Whether a file holds anything but headings, HTML comments and blank lines.
+fn has_content(text: &str) -> bool {
+	xutf::lines_str(&uncommented(text), xutf::LineEnds::Lf).any(|line| {
+		let line = line.text().trim();
+		!line.is_empty() && !line.starts_with('#')
+	})
+}
+
+/// `text` without its HTML comments; an unclosed one runs to the end.
+fn uncommented(text: &str) -> String {
+	let mut out = String::with_capacity(text.len());
+	let mut rest = text;
+	while let Some((before, comment)) = rest.split_once("<!--") {
+		out.push_str(before);
+		rest = comment.split_once("-->").map_or("", |(_, after)| after);
 	}
-	false
+	out.push_str(rest);
+	out
 }
 
 /// `text` as one bullet's body: its lines joined, so a note stays one item.
@@ -455,9 +472,35 @@ mod tests {
 	fn a_fresh_checklist_has_no_tasks_and_an_edited_one_does() {
 		let (_dir, ws) = workspace();
 		assert_eq!(ws.checklist(), None);
-		assert!(!has_tasks("# Heartbeat\n\n<!-- one\n- [ ] in a comment\n-->\n## Later\n"));
-		assert!(has_tasks("# Heartbeat\n<!-- note --> - check the build pane\n"));
-		assert!(has_tasks("- Tell me when the build in the `cargo` pane finishes\n"));
+		assert!(!has_content("# Heartbeat\n\n<!-- one\n- [ ] in a comment\n-->\n## Later\n"));
+		assert!(has_content("# Heartbeat\n<!-- note --> - check the build pane\n"));
+		assert!(has_content("- Tell me when the build in the `cargo` pane finishes\n"));
+	}
+
+	#[test]
+	fn the_voice_takes_what_was_written_and_nothing_from_a_fresh_file() {
+		let (_dir, ws) = workspace();
+		assert_eq!(ws.voice(), None, "the seeded file is only a note");
+		let now = at("2026-10-03T09:00:00");
+		let target = Target::named("VOICE.md").unwrap();
+		ws.write(target, "# Accent\n<!-- mine -->Sound warm.\n<!-- open", Mode::Replace, &now)
+			.unwrap();
+		assert_eq!(ws.voice().unwrap(), "# Accent\nSound warm.");
+		fs::write(ws.root().join(VOICE), "# Accent\n\n## Pace\n").unwrap();
+		assert_eq!(ws.voice(), None, "headings alone say nothing");
+		fs::remove_file(ws.root().join(VOICE)).unwrap();
+		assert_eq!(ws.voice(), None);
+	}
+
+	#[test]
+	fn the_voice_limit_counts_characters_not_bytes_or_comments() {
+		let (_dir, ws) = workspace();
+		let full = "é".repeat(VOICE_BUDGET);
+		let file = ws.root().join(VOICE);
+		fs::write(&file, format!("<!-- a note -->{full}")).unwrap();
+		assert_eq!(ws.voice().unwrap(), full);
+		fs::write(&file, format!("{full}é")).unwrap();
+		assert_eq!(ws.voice().unwrap(), full);
 	}
 
 	#[test]
