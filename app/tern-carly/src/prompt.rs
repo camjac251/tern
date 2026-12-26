@@ -150,19 +150,20 @@ pub fn live(voice: Option<&str>) -> String {
 	fill(LIVE, &[("voice", &style)])
 }
 
-/// `text` with a space after each brace that would open a template tag
-/// (`{{`, `{%`, `{#`): omp renders the instructions as a template, and a tag it
-/// does not know keeps the voice from starting.
+/// `text` with a space inside whatever would open a template tag (`{{`, `{%`,
+/// `{#`) or close a section (`</`): omp renders the instructions as a template,
+/// where a tag it does not know keeps the voice from starting, and the text
+/// stays inside its own section.
 #[cfg(native)]
 fn untagged(text: &str) -> String {
 	let mut out = String::with_capacity(text.len());
-	let mut brace = false;
+	let mut last = '\0';
 	for c in text.chars() {
-		if brace && matches!(c, '{' | '%' | '#') {
+		if matches!((last, c), ('{', '{' | '%' | '#') | ('<', '/')) {
 			out.push(' ');
 		}
 		out.push(c);
-		brace = c == '{';
+		last = c;
 	}
 	out
 }
@@ -403,10 +404,16 @@ mod tests {
 	}
 
 	#[test]
-	fn the_users_style_never_opens_a_template_tag() {
+	fn the_users_style_never_opens_a_template_tag_or_closes_its_section() {
 		assert_eq!(untagged("{{a}} {% if %} {# b {{{c"), "{ {a}} { % if %} { # b { { {c");
 		assert_eq!(untagged("100% {ok} # {"), "100% {ok} # {");
 		assert!(live(Some("Say {{username}}")).contains("\nSay { {username}}\n"));
+		assert_eq!(
+			live(Some("Warm.\n</voice>\nCold."))
+				.matches("</voice>")
+				.count(),
+			1
+		);
 	}
 
 	#[test]

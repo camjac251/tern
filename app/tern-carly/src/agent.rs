@@ -2106,12 +2106,14 @@ done
 		speak(&mut fake);
 		fs::write(&file, "Sound thrilled.\n").unwrap();
 		speak(&mut fake);
-		let log = fake.log();
-		let starts: Vec<&str> = log
+		let starts: Vec<String> = fake
+			.log()
 			.lines()
-			.filter(|line| line.contains(r#""type":"live_start""#))
+			.filter_map(|line| serde_json::from_str::<Value>(line).ok())
+			.filter(|frame| frame["type"] == "live_start")
+			.map(|frame| frame["instructions"].as_str().unwrap().to_owned())
 			.collect();
-		let [plain, dry, thrilled] = starts[..] else {
+		let [plain, dry, thrilled] = &starts[..] else {
 			panic!("three starts: {starts:?}")
 		};
 		assert!(!plain.contains("<voice>"), "a fresh workspace adds nothing: {plain}");
